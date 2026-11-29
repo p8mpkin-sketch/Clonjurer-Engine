@@ -252,6 +252,8 @@ AI_PATCH_MAX_TOKENS = 8192     # AI 补丁补全预算基档(推理模型的思�
 AI_REPAIR_TRIGGER_SCORE = 85.0  # 视觉闭环触发门限: 诚实评分低于此值才调用大模型
 AI_REPAIR_TARGET_SCORE = 90.0   # 修复循环的目标分: 达标即停
 AI_REPAIR_MAX_ROUNDS = 2       # 视觉闭环最大迭代轮数
+AI_REPAIR_LIVE_SCREEN = os.environ.get("CLONER_AI_REPAIR_LIVE_SCREEN", "1") not in ("0", "false", "")  # 补丁逐条活页预评后再落盘
+AI_REPAIR_MIN_GAIN = float(os.environ.get("CLONER_AI_REPAIR_MIN_GAIN", "0.3"))  # 补丁复评须高出基线这么多才保留(低于=渲染噪声, 回滚)
 AI_VISION_MAX_IMAGE_EDGE = 1280  # 送入大模型前截图最长边压缩上限(像素)
 AI_MOCK_MAX_FORMS = 10         # 智能 Mock 最多生成的表单路由数
 

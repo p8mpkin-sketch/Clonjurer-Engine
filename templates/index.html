@@ -3808,7 +3808,7 @@ document.documentElement.setAttribute('data-theme',eff);}catch(e){document.docum
     <div v-else class="flex-1 min-h-0 overflow-y-auto custom-scroll space-y-2.5 text-[11px]">
       <div class="flex items-center gap-2 flex-wrap">
         <span class="px-2 py-1 rounded-lg bg-slate-800/70 border border-white/10 font-mono text-[10px] text-slate-300">模型: [[ aiReport.data.model || '-' ]]</span>
-        <span class="px-2 py-1 rounded-lg bg-slate-800/70 border border-white/10 font-mono text-[10px] text-slate-300">触发分: [[ aiReport.data.trigger_score ?? '-' ]]</span>
+        <span class="px-2 py-1 rounded-lg bg-slate-800/70 border border-white/10 font-mono text-[10px] text-slate-300">修复前: [[ aiReport.data.trigger_score ?? '-' ]]</span>
         <span class="px-2 py-1 rounded-lg border font-mono text-[10px] font-semibold"
           :class="(aiReport.data.final_score ?? 0) >= 90 ? 'bg-emerald-400/10 text-emerald-300 border-emerald-400/40' : 'bg-amber-400/10 text-amber-300 border-amber-400/40'">最终分: [[ aiReport.data.final_score ?? '-' ]]</span>
       </div>
@@ -3817,7 +3817,7 @@ document.documentElement.setAttribute('data-theme',eff);}catch(e){document.docum
         <div class="flex items-center gap-2 text-[10px] font-mono text-slate-400">
           <span class="px-1.5 py-0.5 rounded bg-slate-700/50 text-slate-300 border border-white/10">第 [[ r.round ]] 轮</span>
           <span v-if="r.score_before !== null && r.score_before !== undefined">[[ r.score_before ]]% → [[ r.score_after ?? '-' ]]%</span>
-          <span v-if="r.rolled_back" class="px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/30">已回滚·改坏</span>
+          <span v-if="r.rolled_back" class="px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/30">[[ r.score_after != null && r.score_after < r.score_before ? '已回滚·改坏' : '已回滚·没提升' ]]</span>
           <span v-else-if="r.error" class="text-rose-300">调用失败</span>
         </div>
         <div class="text-slate-300 leading-relaxed">[[ r.diagnosis || r.error || '（无诊断）' ]]</div>

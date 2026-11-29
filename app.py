@@ -1685,6 +1685,8 @@ def trigger_ai_repair(task_id):
     task = _task_or_404(task_id)
     if task["status"] == "running":
         return jsonify({"error": "任务执行中, 请等待完成后再触发"}), 409
+    if str(task.get("target_url") or "").startswith("uir:"):
+        return jsonify({"error": "界面生成任务的分数是需求符合度, 不适用视觉修复; 请在界面生成里继续修改"}), 400
     ws = _workspace_of(task)
     if not (ws / "index.html").is_file():
         return jsonify({"error": "任务尚未生成页面"}), 400
@@ -1703,36 +1705,10 @@ def trigger_ai_repair(task_id):
     ai_cfg = llm_usage.tag(ai_cfg, task_id=task_id, kind="ai_repair", username=_me_name())
 
     def _run():
-        from core import ai_vision_repair, cloner_engine
-        batch = db.get_task(task_id)
-        try:
-            cfg = json.loads((db.get_batch(batch["batch_id"]) or {}).get("config_json") or "{}")
-        except ValueError:
-            cfg = {}
-        detail = {}
-        detail_file = ws / "similarity_detail.json"
-        if detail_file.is_file():
-            with suppress(ValueError, OSError):
-                detail = json.loads(detail_file.read_text(encoding="utf-8"))
-        engine = cloner_engine.ClonerEngine(task_id, db, bus, pool)
-        engine.cfg = cfg
-        engine.bind_target(batch["target_url"])   # 目录型 URL: 补丁要落到影子页
-
         def log(stage, message):
             bus.publish(task_id, stage, message)
-
         try:
-            db.update_task(task_id, stage="AI视觉修复")
-            with pool.context(viewport={"width": 1920, "height": 1080}) as ctx:
-                render_and_score = engine._make_render_and_score(ctx)
-                report = ai_vision_repair.run_vision_repair(
-                    ws, ai_cfg, detail, log, render_and_score,
-                    page_file=engine._main_page_file(),
-                    region_cells=engine._region_cells())
-            final = report.get("final_score")
-            if final is not None:
-                db.update_task(task_id, similarity_score=final)
-            _regenerate_project(batch, ws)
+            _run_ai_repair_once(db.get_task(task_id), ai_cfg, log)
         except Exception as exc:  # noqa: BLE001 - 后台线程兜底
             bus.publish(task_id, "AI-VISION",
                         f"手动修复异常: {type(exc).__name__}: {exc}", "ERROR")
@@ -1744,9 +1720,11 @@ def trigger_ai_repair(task_id):
     return jsonify({"ok": True, "poll": f"/api/tasks/{task_id}/ai_report"})
 
 
-def _run_ai_repair_once(task_row: dict, ai_cfg: dict) -> dict:
-    """对单个任务执行一次 AI 视觉修复(阻塞, 供手动/批量复用)。返回报告。"""
-    from core import ai_vision_repair, cloner_engine   # 惰性导入: 曾漏导入, 手动 AI 修复恒 NameError
+def _run_ai_repair_once(task_row: dict, ai_cfg: dict, log=None) -> dict:
+    """对单个任务执行一次 AI 视觉修复(阻塞, 手动/批量/实验室三个入口共用)。返回报告。
+
+    评分口径、头条分重算与"只升不降"都在 ai_vision_repair.repair_task 里; 这里只管阶段与交付物重建。"""
+    from core import ai_vision_repair   # 惰性导入: 曾漏导入, 手动 AI 修复恒 NameError
     task_id = task_row["id"]
     ws = _workspace_of(task_row)
     batch = db.get_batch(task_row["batch_id"])
@@ -1754,28 +1732,27 @@ def _run_ai_repair_once(task_row: dict, ai_cfg: dict) -> dict:
         cfg = json.loads((batch or {}).get("config_json") or "{}")
     except ValueError:
         cfg = {}
-    detail = {}
-    detail_file = ws / "similarity_detail.json"
-    if detail_file.is_file():
-        with suppress(ValueError, OSError):
-            detail = json.loads(detail_file.read_text(encoding="utf-8"))
-    engine = cloner_engine.ClonerEngine(task_id, db, bus, pool)
-    engine.cfg = cfg
-    engine.bind_target(task_row["target_url"])
+    if log is None:
+        def log(stage, message):
+            bus.publish(task_id, stage, message)
 
-    def log(stage, message):
-        bus.publish(task_id, stage, message)
-
+    prev_stage = task_row.get("stage") or "完成"
     db.update_task(task_id, stage="AI视觉修复")
-    with pool.context(viewport={"width": 1920, "height": 1080}) as ctx:
-        render_and_score = engine._make_render_and_score(ctx)
-        report = ai_vision_repair.run_vision_repair(
-            ws, ai_cfg, detail, log, render_and_score,
-            page_file=engine._main_page_file(), region_cells=engine._region_cells())
-    final = report.get("final_score")
-    if final is not None:
-        db.update_task(task_id, similarity_score=final)
-    _regenerate_project(task_row, ws)
+    try:
+        report = ai_vision_repair.repair_task(task_row, ws, cfg, ai_cfg, db, bus, pool, log)
+    except ai_vision_repair.RepairNotApplicable as exc:
+        log("AI-VISION", str(exc))
+        db.update_task(task_id, stage=prev_stage if prev_stage not in ("AI视觉修复", "AI修复失败") else "完成")
+        return {"error": str(exc), "not_applicable": True, "rounds": []}
+    if report.get("changed"):
+        _regenerate_project(db.get_task(task_id) or task_row, ws)   # 交付 ZIP 带上保留下来的补丁
+        log("AI-VISION", f"头条分 {report.get('headline_before')} → {report.get('headline_after')}")
+    else:
+        log("AI-VISION", f"补丁没有带来净提升, 页面与分数保持修复前({report.get('headline_before')})")
+    # 阶段回到完成(此前修完一直停在「AI视觉修复」); 大模型一轮都没调通才标失败
+    rounds = report.get("rounds") or []
+    failed = bool(rounds) and all(r.get("error") for r in rounds)
+    db.update_task(task_id, stage="AI修复失败" if failed else "完成")
     return report
 
 
@@ -1819,7 +1796,7 @@ def v4_ai_batch_repair():
         except (TypeError, ValueError):
             continue
         task = _visible_task(task_id)
-        if task is None or task["status"] == "running":
+        if task is None or task["status"] == "running" or str(task.get("target_url") or "").startswith("uir:"):
             continue
         ws = _workspace_of(task)
         if not (ws / "index.html").is_file() or not (ws / "original_preview.png").is_file():
@@ -1833,8 +1810,8 @@ def v4_ai_batch_repair():
                         f"批量修复队列 {i + 1}/{len(queue)}")
             try:
                 report = _run_ai_repair_once(task, ai_cfg)
-                results.append({"task_id": task["id"], "ok": True,
-                                "final_score": report.get("final_score")})
+                results.append({"task_id": task["id"], "ok": not report.get("not_applicable"),
+                                "final_score": report.get("headline_after", report.get("final_score"))})
             except Exception as exc:  # noqa: BLE001
                 results.append({"task_id": task["id"], "ok": False,
                                 "error": f"{type(exc).__name__}: {exc}"[:200]})
@@ -2044,6 +2021,8 @@ def v4_ai_playground_repair():
     task = _visible_task(task_id)
     if task is None:
         return jsonify({"error": "任务不存在"}), 404
+    if str(task.get("target_url") or "").startswith("uir:"):
+        return jsonify({"error": "界面生成任务的分数是需求符合度, 不适用视觉修复; 请在界面生成里继续修改"}), 400
     ws = config.WORKSPACE_ROOT / str(task_id)
     if not (ws / "index.html").is_file():
         return jsonify({"error": "该任务尚未生成克隆页面"}), 400
@@ -2074,41 +2053,29 @@ def v4_ai_playground_repair():
         job["log"] = (job["log"] + [str(msg)[:160]])[-6:]
 
     def _run():
-        from core import ai_vision_repair, cloner_engine
         try:
-            db.update_task(task_id, stage="AI视觉修复")
             bus.publish(task_id, "AI-VISION", "AI 实验室: 视觉一键修复启动"
                         + (f"(自定义提示: {prompt[:60]}…)" if prompt else ""))
-            detail = {}
-            detail_file = ws / "similarity_detail.json"
-            if detail_file.is_file():
-                with suppress(ValueError, OSError):
-                    detail = json.loads(detail_file.read_text(encoding="utf-8"))
-            engine = cloner_engine.ClonerEngine(task_id, db, bus, pool)
-            engine.bind_target(task["target_url"])
             ai_cfg = llm_usage.tag({"base_url": config.AI_API_BASE_URL, "api_key": key,
                                     "model": config.AI_MODEL, "user_prompt": prompt},
                                    task_id=task_id, kind="ai_repair", username=initiator)
-            with pool.context(viewport={"width": 1920, "height": 1080}) as ctx:
-                report = ai_vision_repair.run_vision_repair(
-                    ws, ai_cfg, detail,
-                    _say,
-                    engine._make_render_and_score(ctx),
-                    page_file=engine._main_page_file(),
-                    region_cells=engine._region_cells())
-            final = report.get("final_score")
+            report = _run_ai_repair_once(db.get_task(task_id) or task, ai_cfg, _say)
+            if report.get("not_applicable"):
+                job.update(state="failed", ended=time.time(), log=(job["log"] + [report["error"][:160]])[-6:])
+                return
             rounds = report.get("rounds") or []
             if rounds and all(r.get("error") for r in rounds):
                 # 大模型一轮都没调通: 不是「修复完成」, 明确标失败并给出原因
                 reason = str(rounds[-1].get("error") or "")[:200]
-                db.update_task(task_id, stage="AI修复失败")
                 job.update(state="failed", ended=time.time(),
                            log=(job["log"] + [f"大模型调用失败, 页面未改动: {reason}"])[-6:])
                 return
-            if final is not None:
-                db.update_task(task_id, similarity_score=final)
-            _regenerate_project(db.get_task(task_id), ws)
-            job.update(state="done", after=final, ended=time.time())
+            if report.get("error") and not rounds:
+                job.update(state="failed", ended=time.time(),
+                           log=(job["log"] + [f"{report['error']}, 页面未改动"])[-6:])
+                return
+            # 前后都报头条分(列表里显示的那个分数): 没有净提升就是原分不变, 不会再出现"修完反而变低"
+            job.update(state="done", after=report.get("headline_after"), ended=time.time())
         except Exception as exc:  # noqa: BLE001 - 后台线程兜底
             bus.publish(task_id, "AI-VISION",
                         f"AI 实验室修复异常: {type(exc).__name__}: {exc}", "ERROR")

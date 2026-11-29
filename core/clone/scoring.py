@@ -786,6 +786,47 @@ class ScoringMixin:
                 self.log("WARN", f"差异热力图生成失败: {exc}")
 
 
+    SCORE_STATE_FILE = "score_state.json"
+
+    def _save_score_state(self):
+        """评分环境里随任务而定、但不在产物文件里的状态: 修复后复评(手动/批量 AI 修复会新建引擎实例)
+        必须与管线同口径 —— 模式策略包(网络磁带/状态回放)、原站基准是否逐屏补拍、广告位遮罩矩形、视口。
+        新建实例默认 DEFAULT 策略包且不遮罩不补拍, 复评把 JS 驱动站渲染坏(cgnpc 86.8 复评 39.6, 保真轨也 65→44)。"""
+        state = {
+            "pattern": (getattr(self, "_pattern_info", None) or {}).get("pattern", "DEFAULT"),
+            "baseline_tiled": bool(getattr(self, "_baseline_tiled", False)),
+            "ad_rects": list(getattr(self, "_ad_rects", None) or [])[:200],
+            "viewport": self.cfg.get("viewport", "desktop"),
+        }
+        with suppress(OSError, TypeError, ValueError):
+            (self.ws / self.SCORE_STATE_FILE).write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+    def restore_score_state(self):
+        """修复后复评前恢复管线的评分环境(见 _save_score_state); 旧任务没有状态文件时从 site.json 取模式。
+        同时关掉复评里的确定性校准与保真轨重渲染: 复评只量补丁本身的效果, 不让校准顺手改页面
+        (校准写进页面却不在补丁快照语义里), 保真轨 MHTML 不随补丁变化。返回采用的视口名。"""
+        state = {}
+        f = self.ws / self.SCORE_STATE_FILE
+        if f.is_file():
+            with suppress(OSError, ValueError):
+                state = json.loads(f.read_text(encoding="utf-8")) or {}
+        pattern = state.get("pattern")
+        if not pattern and (self.ws / "site.json").is_file():
+            with suppress(OSError, ValueError):
+                pattern = (json.loads((self.ws / "site.json").read_text(encoding="utf-8")) or {}).get("pattern")
+        if pattern:
+            with suppress(Exception):
+                self._strategy_pack = strategy_packs.for_pattern(pattern)
+                self._pattern_info = {"pattern": pattern, "confidence": 1.0, "features": []}
+        self._baseline_tiled = bool(state.get("baseline_tiled", False))
+        if isinstance(state.get("ad_rects"), list):
+            self._ad_rects = state["ad_rects"]
+        self._calibrations = 2
+        self._layout_calibrated = True
+        self._fidelity_rendered = True
+        return state.get("viewport") or self.cfg.get("viewport", "desktop")
+
+
     def _region_cells(self):
         """AI 修复的区域线索: 像素差分定位的纯色区域色差格(失败返回 None)。"""
         original, cloned = self.ws / "original_preview.png", self.ws / "cloned_preview.png"
@@ -1083,6 +1124,15 @@ class ScoringMixin:
                 (self.ws / "cloned_text.txt").write_text(clone_text or "",
                                                          encoding="utf-8")
                 tp = self._phase("评分-克隆截图", tp)
+                probe = getattr(self, "_ai_probe", None)
+                if probe is not None:
+                    # AI 视觉修复的 DOM 线索: 截图后在同一活页上探测差异处元素与版面块图(不影响本次评分)
+                    with suppress(Exception):
+                        probe["clone_map"] = page.evaluate(f"() => ({LAYOUT_MAP_JS})({LAYOUT_MAP_MAX})")
+                    with suppress(Exception):
+                        probe["result"] = page.evaluate(ai_vision_repair.AI_REGION_PROBE_JS, probe.get("points") or [])
+                    with suppress(Exception):
+                        page.evaluate("() => window.scrollTo(0, 0)")
             except CloneUnresponsive as exc:
                 # 卡死的页面上截图也会挂起: 交互轨本轮作废, 由保真轨(MHTML 禁脚本)出分
                 self._clone_render_failed = True
@@ -1140,6 +1190,14 @@ class ScoringMixin:
                         _render_fidelity()
                         _score_fidelity(original, orig_text,
                                         detail.get('score') if detail is not None else None)
+                    live = (getattr(self, "_ai_probe", None) or {}).get("live")
+                    if live is not None and detail is not None:
+                        # AI 视觉修复在活页上规划补丁: 模型给的候选规则先就地注入预评(不重载), 只把有净提升的
+                        # 规则交给整页重渲染确认 —— 一条坏规则不再拖垮整份补丁
+                        try:
+                            live(detail, lambda css: self._calib_inplace_score(page, css, original, orig_text))
+                        except Exception as exc:
+                            self.log("WARN", f"AI 修复活页规划失败: {type(exc).__name__}: {exc}")
                     return detail, failed_local, remote_missing
                 except Exception as exc:
                     self.log("WARN", f"评分计算失败: {exc}")
