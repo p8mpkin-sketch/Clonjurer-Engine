@@ -559,7 +559,15 @@ def _run_live(ws: Path, ai_cfg: dict, detail: dict, log, render_and_score, page_
     rounds = report["rounds"]
     max_rounds = int(config.AI_REPAIR_MAX_ROUNDS)
 
-    def plan_on_live(probe, cur_detail, try_css, round_no):
+    state = {"best": None}
+
+    def plan_on_live(probe, cur_detail, try_css, round_no, confirm):
+        best_now, score_now = state["best"], (cur_detail or {}).get("score")
+        if best_now is None:
+            log("AI-VISION", f"修复前同口径复评: {score_now}%(存档 {detail.get('score')}%), 以此为比较基线")
+        elif confirm and (score_now is None or score_now <= best_now + min_gain
+                          or score_now >= config.AI_REPAIR_TARGET_SCORE):
+            return   # 确认渲染: 补丁没提升(会回滚后重新规划)或已达标, 不必在这张页上再问模型
         cells = None
         with suppress(Exception):
             cells = engine._region_cells()
@@ -596,14 +604,14 @@ def _run_live(ws: Path, ai_cfg: dict, detail: dict, log, render_and_score, page_
                          "candidates": len(rules), "chosen": len(chosen), "pre_score": pre,
                          "css_head": re.sub(r"\s+", " ", css)[:400]}
 
-    def render(plan_round):
+    def render(plan_round, confirm=False):
         probe = {"points": []}
         cells = None
         with suppress(Exception):
             cells = engine._region_cells()
         probe["points"] = [[float(c[0]), float(c[1])] for c in (cells or [])[:8]]
         if plan_round:
-            probe["live"] = lambda d, try_css: plan_on_live(probe, d, try_css, plan_round)
+            probe["live"] = lambda d, try_css: plan_on_live(probe, d, try_css, plan_round, confirm)
         engine._ai_probe = probe
         try:
             d, _f, _r = render_and_score()
@@ -618,8 +626,7 @@ def _run_live(ws: Path, ai_cfg: dict, detail: dict, log, render_and_score, page_
         log("AI-VISION", "修复前复评失败, 无法在同一口径下比较, 本次不修改产物")
         report["error"] = "修复前复评失败"
         return report
-    log("AI-VISION", f"修复前同口径复评: {cur.get('score')}%(存档 {detail.get('score')}%), 以此为比较基线")
-    report["trigger_score"] = report["baseline_measured"] = best = cur.get("score")
+    report["trigger_score"] = report["baseline_measured"] = best = state["best"] = cur.get("score")
     kept_any = False
     for round_no in range(1, max_rounds + 1):
         if plan is None:
@@ -644,13 +651,14 @@ def _run_live(ws: Path, ai_cfg: dict, detail: dict, log, render_and_score, page_
             cur, plan = render(round_no + 1)   # 同一页面再问一次(带上本轮结果)
             continue
         log("AI-VISION", f"补丁已注入: CSS {applied['css_bytes']} 字节 / HTML 片段 {applied['html_inserts']} 个, 整页重渲染确认")
-        new, plan_next = render(round_no + 1 if round_no < max_rounds else 0)
+        new, plan_next = render(round_no + 1 if round_no < max_rounds else 0, confirm=True)
         score = new.get("score") if new else None
         rec.update(score_after=score, rolled_back=False)
         rounds.append(rec)
         if score is not None and score > best + min_gain:
             log("AI-VISION", f"复评: {score}% (此前 {best}%), 保留")
             best, kept_any, plan = score, True, plan_next
+            state["best"] = best
             if score >= config.AI_REPAIR_TARGET_SCORE:
                 log("AI-VISION", f"已达目标分 {config.AI_REPAIR_TARGET_SCORE:.0f}%, 闭环结束")
                 break

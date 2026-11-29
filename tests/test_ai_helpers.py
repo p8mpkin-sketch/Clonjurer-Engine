@@ -228,6 +228,73 @@ class VisionRepairLoop(unittest.TestCase):
             self.assertEqual((ws / "index.html").read_text(encoding="utf-8"), before)
 
 
+class VisionRepairLive(unittest.TestCase):
+    """活页规划: 候选规则就地预评, 只落盘正贡献规则; 确认渲染不升即回滚。"""
+
+    def _ws(self, d):
+        from PIL import Image
+        ws = Path(d)
+        for n in ("original_preview.png", "cloned_preview.png", "diff_preview.png"):
+            Image.new("RGB", (300, 200), (200, 200, 200)).save(ws / n)
+        (ws / "index.html").write_text("<html><head></head><body><div>x</div></body></html>", encoding="utf-8")
+        return ws
+
+    def _engine(self, ws, scores):
+        class Eng:
+            _ai_probe = None
+
+            def _region_cells(self):
+                return [(0.5, 0.5, (0, 0, 0), 99.0)]
+        eng = Eng()
+        page_scores = iter(scores)
+
+        def render():
+            css = (ws / "static" / "css" / "ai_patch.css")
+            d = {"score": next(page_scores)}
+            probe = eng._ai_probe or {}
+            if probe.get("live"):
+                base = d["score"]
+                probe["live"](d, lambda c: base + (5.0 if "good" in c else 0.0) - (9.0 if "bad" in c else 0.0))
+            return d, [], []
+        return eng, render
+
+    def test_screening_keeps_only_good_rules(self):
+        from unittest import mock
+        patches = iter([{"diagnosis": "x", "css": ".good{margin:0}.bad{display:none}"}, {"css": ""}])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(avr.config, "AI_REPAIR_MAX_ROUNDS", 2), \
+                mock.patch.object(avr, "_chat_vision", lambda *a, **k: next(patches)):
+            ws = self._ws(d)
+            eng, render = self._engine(ws, [60.0, 65.0, 65.0])
+            rep = avr.run_vision_repair(ws, {"model": "m"}, {"score": 80.0}, lambda *a: None, render,
+                                        engine=eng, measure_first=True)
+            self.assertEqual(rep["baseline_measured"], 60.0)
+            self.assertEqual(rep["final_score"], 65.0)
+            self.assertTrue(rep["improved"])
+            css = (ws / "static" / "css" / "ai_patch.css").read_text(encoding="utf-8")
+            self.assertIn(".good", css)
+            self.assertNotIn(".bad", css)
+            self.assertEqual(rep["rounds"][0]["chosen"], 1)
+
+    def test_confirm_render_without_gain_rolls_back(self):
+        from unittest import mock
+        patches = iter([{"css": ".good{margin:0}"}, {"css": ".good{padding:0}"}])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(avr.config, "AI_REPAIR_MAX_ROUNDS", 2), \
+                mock.patch.object(avr, "_chat_vision", lambda *a, **k: next(patches)):
+            ws = self._ws(d)
+            eng, render = self._engine(ws, [60.0, 59.0, 60.0, 60.0])
+            rep = avr.run_vision_repair(ws, {"model": "m"}, {"score": 60.0}, lambda *a: None, render,
+                                        engine=eng, measure_first=True)
+            self.assertFalse(rep["improved"])
+            self.assertEqual(rep["final_score"], 60.0)
+            self.assertTrue(rep["rounds"][0]["rolled_back"])
+            self.assertTrue(rep["rounds"][1]["rolled_back"])
+            self.assertFalse((ws / "static" / "css" / "ai_patch.css").is_file())
+
+    def test_split_css_rules(self):
+        self.assertEqual(avr.split_css_rules("a{x:1} @media (min-width:1px){b{y:2}} c{z:3}"),
+                         ["a{x:1}", "@media (min-width:1px){b{y:2}}", "c{z:3}"])
+
+
 class VisionRepairHints(unittest.TestCase):
     def test_layout_hints_earliest_leaf_first(self):
         orig = [["body>div:nth-of-type(1)", 0, 500, 0, 1000, 0],
