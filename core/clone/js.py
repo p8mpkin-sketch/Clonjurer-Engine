@@ -3329,7 +3329,7 @@ DEFINED_MARK_JS = r"""
     const els = root.querySelectorAll ? root.querySelectorAll('*') : [];
     for (const el of els) {
       if (el.localName.indexOf('-') > 0) {
-        try { if (el.matches(':defined')) { el.setAttribute('data-cv-def', ''); n++; } } catch (e) {}
+        try { if (el.matches(':defined')) { el.setAttribute('data-cv-def', el.shadowRoot ? 's' : ''); n++; } } catch (e) {}
       }
       if (el.shadowRoot) mark(el.shadowRoot);
     }

@@ -92,6 +92,13 @@ class BrowserGuards(unittest.TestCase):
         top2, disp2 = self._top("<html><head>" + self.STYLE + "</head>" + body, js=False, fix=True)
         self.assertEqual((top2, disp2), (0, "none"))
 
+    def test_defined_state_skips_lost_shadow(self):
+        # 采集时带影子根的组件在禁脚本回放里没了影子树: 不改写(占位样式更接近原尺寸)
+        body = ("<body style='margin:0'><x-a data-cv-def><h1>hi</h1></x-a><x-s data-cv-def='s'></x-s>"
+                "<x-b>never</x-b><p id=p style='margin:0'>p</p></body>")
+        top, _ = self._top("<html><head>" + self.STYLE + "</head>" + body, js=False, fix=True)
+        self.assertGreaterEqual(top, 54)
+
     def test_defined_mark(self):
         page = self._br.new_page()
         try:
