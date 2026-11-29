@@ -319,6 +319,20 @@ from core.clone.support import (  # noqa: E402  手机版(按 UA 分发)
 )
 
 
+
+def headline_score(interactive, fidelity, static=None):
+    """任务头条分与其来源轨 → (分数, 轨名)。
+
+    双轨取优: max(交互轨重演, 保真轨 MHTML 确定性渲染)。所见即所得: 预览/导出默认交付的是
+    静态版(static 非空即已接管交付)时报静态版实测分 —— 交付什么就报什么; 两轨原值另行记账。"""
+    is_num = lambda x: isinstance(x, (int, float))   # noqa: E731
+    score, track = interactive, "interactive"
+    if is_num(fidelity) and (not is_num(score) or fidelity > score):
+        score, track = fidelity, "fidelity"
+    if is_num(static) and getattr(config, "HEADLINE_DELIVERED", True):
+        score, track = static, "static"
+    return score, track
+
 class _EditionDB:
     """手机版子克隆用的库代理: 任务状态/进度/完成计数归主克隆, 子克隆只读与记 CAS。"""
 
@@ -1206,10 +1220,7 @@ class ClonerEngine(CaptureMixin, DownloadMixin, LocalizeMixin, ScoringMixin):
         if blocked:
             stats["baseline_blocked"] = blocked
             self.log("WARN", f"环境受阻: {blocked}; 本任务分数不反映引擎能力")
-        if isinstance(fidelity, (int, float)) and \
-                (not isinstance(score, (int, float)) or fidelity > score):
-            score = fidelity
-            stats["dominant_track"] = "fidelity"
+        score, stats["dominant_track"] = headline_score(score, fidelity, static_score)
         # 与上次克隆同一网址相比原站变了什么(定时任务盯变化用; 确定性像素比较, 带区域框)
         try:
             prev = self.db.previous_completed_task(self.task_id, self.task["target_url"]) \
