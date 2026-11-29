@@ -160,6 +160,49 @@ async () => {
 }
 """
 
+# <base href> 指向与页面不同的目录/主机(7hyy: 页面在 /, <base href="/surveza/">): 克隆页统一剥离 <base>
+# (相对引用改按克隆页自身路径解析), 但替换表按页面地址登记相对写法 —— ./assets/index.css 没被改写,
+# 剥离后解析成 /assets/index.css 404, 整页无样式。序列化前把元素上的相对地址按 baseURI 绝对化。
+BASE_ABSOLUTIZE_JS = r"""
+() => {
+  const b = document.querySelector('base[href]');
+  if (!b) return 0;
+  let baseDir, pageDir;
+  try { baseDir = new URL('.', document.baseURI).href; pageDir = new URL('.', location.href).href; } catch (e) { return 0; }
+  if (baseDir === pageDir) return 0;
+  const SKIP = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
+  const sameHost = new URL(document.baseURI).host === location.host;
+  const abs = (v) => {
+    const t = (v || '').trim();
+    if (!t || SKIP.test(t)) return null;
+    if (t[0] === '/' && sameHost) return null;   // 根相对: 同主机时不受 <base> 目录影响
+    try { return new URL(t, document.baseURI).href; } catch (e) { return null; }
+  };
+  let n = 0;
+  const ATTRS = ['src', 'href', 'poster', 'data-src', 'action'];
+  for (const el of document.querySelectorAll('[src],[href],[poster],[data-src],[srcset],[action]')) {
+    if (el.localName === 'base') continue;
+    for (const a of ATTRS) {
+      if (!el.hasAttribute(a)) continue;
+      const r = abs(el.getAttribute(a));
+      if (r) { el.setAttribute(a, r); n++; }
+    }
+    if (el.hasAttribute('srcset')) {
+      const v = el.getAttribute('srcset');
+      const out = v.split(/,\s+/).map(part => {
+        const m = part.trim().match(/^(\S+)(\s+.*)?$/);
+        if (!m) return part;
+        const r = abs(m[1]);
+        return r ? r + (m[2] || '') : part;
+      }).join(', ');
+      if (out !== v) { el.setAttribute('srcset', out); n++; }
+    }
+  }
+  return n;
+}
+"""
+
+
 DEEP_FREEZE_JS = r"""
 () => {
   const SVGKEEP = 1;
@@ -195,6 +238,7 @@ DEEP_FREEZE_JS = r"""
   });
 
   // 3) 安全属性清理
+  try { result.baseAbs = (__BASE_ABS__)(); } catch (e) {}   // 先按 <base> 绝对化相对地址, 再剥离
   document.querySelectorAll('base').forEach(el => el.remove());
   document.querySelectorAll('meta[http-equiv="Content-Security-Policy" i]').forEach(el => el.remove());
   document.querySelectorAll('[integrity]').forEach(el => el.removeAttribute('integrity'));
@@ -313,7 +357,7 @@ DEEP_FREEZE_JS = r"""
   });
   return result;
 }
-""".replace("__CANVAS_IMG__", CANVAS_IMG_FN)
+""".replace("__BASE_ABS__", BASE_ABSOLUTIZE_JS.strip()).replace("__CANVAS_IMG__", CANVAS_IMG_FN)
 
 # 表单激活: focus/blur 触发懒加载样式与占位符逻辑(不点击, 防止误提交/误导航)
 # 视觉媒体快照(纯净基准截图之后、DOM 改动之前执行):
@@ -3270,5 +3314,45 @@ FONTFACE_EMIT_JS = r"""
   st.textContent = out.join('\n');
   (document.head || document.documentElement).appendChild(st);
   return out.length;
+}
+"""
+
+
+# 自定义元素定义态标记: 采集时页面上已 :defined 的自定义元素打 data-cv-def。克隆页组件脚本被水合剥离/
+# 加载失败时这些元素永远 :not(:defined), 站点为 FOUC 写的占位规则(uhf-header:not(:defined){display:block;
+# height:54px}) 生效、定义后才生效的规则(x:defined header{position:absolute})失效 —— 整页被挤下一截。
+# 克隆页运行时据此把 :not(:defined)/:defined 改写为"按采集时定义态"匹配(见 support.DEFINED_STATE_GUARD_JS)。
+DEFINED_MARK_JS = r"""
+() => {
+  let n = 0;
+  const mark = (root) => {
+    const els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (const el of els) {
+      if (el.localName.indexOf('-') > 0) {
+        try { if (el.matches(':defined')) { el.setAttribute('data-cv-def', el.shadowRoot ? 's' : ''); n++; } } catch (e) {}
+      }
+      if (el.shadowRoot) mark(el.shadowRoot);
+    }
+  };
+  try { mark(document); } catch (e) {}
+  return n;
+}
+"""
+
+
+# <head> 里的非元数据元素(脚本插进 head 的信标 <img>、<div>/<iframe>/<span>): 活体页里 head 不渲染, 它们不可见;
+# 序列化后再解析, HTML 解析器遇到它们即结束 head、把它们挂进 body 顶端渲染(破图/空 div 把整页挤下一截)。
+# 序列化前从 head 里移除 —— 与原站"不渲染"一致。元数据元素与 noscript/template 保留。
+HEAD_INVALID_STRIP_JS = r"""
+() => {
+  const OK = {meta: 1, link: 1, script: 1, style: 1, title: 1, base: 1, noscript: 1, template: 1};
+  let n = 0;
+  const h = document.head;
+  if (!h) return 0;
+  for (const el of Array.from(h.children)) {
+    if (OK[el.localName]) continue;
+    try { el.remove(); n++; } catch (e) {}
+  }
+  return n;
 }
 """

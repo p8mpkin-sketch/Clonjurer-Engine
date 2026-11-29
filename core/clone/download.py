@@ -273,6 +273,13 @@ class DownloadMixin:
             path_ext = ""
         if not path_ext:
             path_ext = config.CONTENT_TYPE_FALLBACK.get(content_type, ".bin")
+        elif path_ext not in config.EXT_CATEGORIES and getattr(config, "DYNAMIC_EXT_BY_CTYPE", True):
+            # 动态端点出的静态资源(/cached.php?f=x.css、/style.aspx、/img.ashx): 路径扩展名是
+            # 服务端脚本名, 落盘成 .php/.aspx 后交付侧按扩展名回 MIME, 浏览器在标准模式下拒绝
+            # 把非 text/css 响应当样式表 → 整页无样式。内容类型明确是样式/脚本/图片/字体时按它取扩展名
+            by_ctype = config.CONTENT_TYPE_FALLBACK.get(content_type.split(";")[0].strip().lower())
+            if by_ctype:
+                path_ext = by_ctype
         category = config.EXT_CATEGORIES.get(path_ext, "")
         if category in PROTECTED_CATEGORIES and content_type in HTML_INTERCEPT_TYPES:
             out = dict(out)

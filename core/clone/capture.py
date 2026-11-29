@@ -35,7 +35,7 @@ from core import pattern_detector, strategy_packs
 from core import pixel_calibrator
 from core.clone.api_match import request_pairs
 from core.clone.js import seed_random_js
-from core.clone.js import FONTFACE_EMIT_JS, FONTFACE_RECORD_JS
+from core.clone.js import DEFINED_MARK_JS, HEAD_INVALID_STRIP_JS, FONTFACE_EMIT_JS, FONTFACE_RECORD_JS
 
 from core.clone.js import (  # noqa: F401  纯搬迁后的再导出, 外部 import 路径不变
     CANVAS_PIN_JS,
@@ -2029,6 +2029,8 @@ class CaptureMixin:
                 self.log("RENDER", f"冻结前等样式表: {ws_.get('ms')}ms, 直取补副本 {ws_.get('fetched', 0)} 张,"
                                    f" 仍未到 {ws_.get('pending', 0)} 张")
         counts = _safe_eval(DEEP_FREEZE_JS)
+        if isinstance(counts, dict) and counts.get("baseAbs"):
+            self.log("RENDER", f"<base> 指向别的目录: {counts['baseAbs']} 处相对地址按 baseURI 绝对化后再剥离 <base>")
         self._timer_rewind(page, "冻结后")
         with suppress(Exception):
             src_cls, src_grp = self._phase_src(getattr(self, "_src_html", None))
@@ -2155,6 +2157,17 @@ class CaptureMixin:
                     ph = page.evaluate(STATE_PHASE_RESET_JS, [src_cls, src_grp]) or {}
                     if ph.get("els"):
                         self.log("RENDER", f"状态类相位复位(序列化前复查): 又有 {ph.get('els', 0)} 个实例偏离源码分配, 已再次复位 {ph.get('dbg') or ''}"[:600])
+        # 自定义元素定义态标记(MHTML 快照与序列化之前): 克隆页组件未定义时按采集时定义态匹配 :defined
+        if getattr(config, "DEFINED_STATE_GUARD", True):
+            with suppress(Exception):
+                n_def = int(_safe_eval(DEFINED_MARK_JS) or 0)
+                if n_def:
+                    self.log("RENDER", f"自定义元素定义态标记: {n_def} 个已定义组件(克隆页组件未定义时按已定义匹配样式)")
+        if getattr(config, "HEAD_INVALID_STRIP", True):
+            with suppress(Exception):
+                n_hd = int(_safe_eval(HEAD_INVALID_STRIP_JS) or 0)
+                if n_hd:
+                    self.log("RENDER", f"head 内非元数据元素移除: {n_hd} 个(活体不渲染; 序列化后解析器会把它们挂到 body 顶端)")
         # 非法嵌套(<p> 里的块级容器)序列化后会被解析器拆树: MHTML 与交付 HTML 之前改成等价 span(见 NEST_FIX_JS)
         if getattr(config, "NEST_FIX", True):
             with suppress(Exception):

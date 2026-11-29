@@ -50,6 +50,8 @@ BASELINE_REVEAL_TILE_WAIT_MS = 350
 NARROW_DOC_REUSE = os.environ.get("CLONER_CFG_NARROW_DOC_REUSE", "1") != "0"  # 窄屏页相位复位用该页已到的主文档响应体, 不再回源
 FONTFACE_API_CAPTURE = os.environ.get("CLONER_CFG_FONTFACE_API_CAPTURE", "1") != "0"  # 记录 FontFace API 注册的字体并固化为 @font-face
 SCORE_EXCLUDE_PAD = os.environ.get("CLONER_CFG_SCORE_EXCLUDE_PAD", "1") != "0"  # 评分: 两图都无内容的分段尾部补齐区不计入结构通道(不扣分也不白送分)
+HEAD_INVALID_STRIP = os.environ.get("CLONER_CFG_HEAD_INVALID_STRIP", "1") != "0"  # 序列化前移除 head 里的非元数据元素(解析器会把它们挂到 body 顶端渲染)
+DEFINED_STATE_GUARD = os.environ.get("CLONER_CFG_DEFINED_STATE_GUARD", "1") != "0"  # 采集时已定义的自定义元素在克隆页按"已定义"匹配 :defined/:not(:defined)
 UNDEFINED_ELEMENT_GUARD = os.environ.get("CLONER_CFG_UNDEFINED_ELEMENT_GUARD", "1") != "0"  # 影子根已序列化但组件未定义时去掉 :not(:defined) 隐藏规则
 SHARED_STYLE_EXTERNALIZE = os.environ.get("CLONER_CFG_SHARED_STYLE_EXTERNALIZE", "1") != "0"  # 重复大 <style>(影子根构造样式表)外置共享
 POOL_SLOT_WAIT_S = float(os.environ.get("CLONER_CFG_POOL_SLOT_WAIT_S", "600"))  # 取浏览器并发槽最长等待(秒), 0 = 不限
@@ -162,6 +164,10 @@ CONTENT_TYPE_FALLBACK = {
     "video/mp4": ".mp4",
     "audio/mpeg": ".mp3",
 }
+
+# 路径扩展名是服务端脚本名(.php/.aspx/.ashx...)而内容类型明确时按内容类型落盘扩展名
+# (否则交付侧按 .php 回 MIME, 样式表被浏览器拒收)
+DYNAMIC_EXT_BY_CTYPE = os.environ.get("CLONER_CFG_DYNAMIC_EXT_BY_CTYPE", "1") != "0"
 
 # 前端用于展示统计的四类资源桶
 STAT_BUCKETS = ("css", "js", "img", "font", "api")
