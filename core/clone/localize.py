@@ -100,6 +100,7 @@ from core.clone.support import (  # noqa: F401  纯搬迁后的再导出, 外部
     CONTENT_KEEP_GUARD_JS,
     SCROLL_UNLOCK_GUARD_JS,
     UNDEFINED_ELEMENT_GUARD_JS,
+    DEFINED_STATE_GUARD_JS,
     relax_font_display,
     beacon_like,
     neutralize_deploy_hazards,
@@ -467,6 +468,8 @@ class LocalizeMixin:
                 localized = self._inject_after_head(localized, ARIA_SHIM_JS)
             localized = self._inject_after_head(localized, REPLAY_DEDUPE_JS)
             localized = self._inject_after_head(localized, SCROLL_UNLOCK_GUARD_JS)
+            if getattr(config, "DEFINED_STATE_GUARD", True) and "data-cv-def" in localized:
+                localized = self._inject_after_head(localized, DEFINED_STATE_GUARD_JS)
             if getattr(config, "UNDEFINED_ELEMENT_GUARD", True) and "shadowrootmode" in localized:
                 localized = self._inject_after_head(localized, UNDEFINED_ELEMENT_GUARD_JS)
             keep_js = CONTENT_KEEP_GUARD_JS if getattr(config, "CONTENT_KEEP_GROUP", True) \

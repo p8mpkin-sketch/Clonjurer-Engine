@@ -34,6 +34,7 @@ from core import ai_mock_generator, ai_vision_repair, flask_generator, smart_dow
 from core import pattern_detector, strategy_packs
 from core import pixel_calibrator
 
+from core.clone.support import DEFINED_STATE_FIX_JS
 from core.clone.js import (  # noqa: F401  纯搬迁后的再导出, 外部 import 路径不变
     AD_RECTS_JS,
     ALT_EXTRACT_JS,
@@ -415,6 +416,15 @@ class ScoringMixin:
                     break
             fpage.wait_for_timeout(100)
         self.log("RENDER", f"保真轨补字体: {n} 个工作空间字体按原 @font-face 声明注入(MHTML 不打包网页字体)")
+
+    def _fidelity_defined_state(self, fpage):
+        """MHTML 回放禁脚本, 自定义元素全部未定义: 按采集时定义态改写 :defined 选择器(见 DEFINED_STATE_GUARD_JS)。"""
+        if not getattr(config, "DEFINED_STATE_GUARD", True):
+            return
+        with suppress(Exception):
+            n = int(fpage.evaluate(DEFINED_STATE_FIX_JS) or 0)
+            if n:
+                self.log("RENDER", f"保真轨定义态: {n} 条 :defined 规则按采集时定义态改写")
 
     def _prestart_fidelity(self, ctx):
         """后台页非阻塞加载 capture.mhtml(只等到提交), 供 _render_fidelity 接手。"""
@@ -1019,6 +1029,7 @@ class ScoringMixin:
                                    wait_until='load', timeout=30000)
                     with suppress(Exception):
                         self._fidelity_inject_fonts(fpage)
+                    self._fidelity_defined_state(fpage)
                     with suppress(Exception):
                         self._settle_static(fpage, t0)
                     self._full_shot(fpage, self.ws / 'fidelity_preview.png', "保真轨")

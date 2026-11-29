@@ -757,7 +757,9 @@ _BLOCK_STRONG = re.compile(
     r"Performing security verification|Verifying you are human|Enable JavaScript and cookies to continue|"
     # 网关/CDN 错误页(上游超时、源站宕机): 克隆它没有意义, 分数不反映引擎能力
     r"Gateway time-?out|Bad gateway|Error code 5\d\d|Origin is unreachable|Web server is down|"
-    r"Service (?:Temporarily )?Unavailable", re.I)
+    r"Service (?:Temporarily )?Unavailable|"
+    # 机器人管理(DataDome 等)的封禁页与按 IP 段临时封禁的错误体
+    r"You (?:have been|are|were) blocked|has been blocked|(?:vor\u00fcbergehend|temporarily) (?:gesperrt|blocked)", re.I)
 # 弱话术: 正常页面也常见(登录页本身就有"验证码"), 只在采集侧新出现、且整页文字很少时才算
 _BLOCK_WEAK = re.compile(r"请稍后(?:再试|重试)|系统繁忙|请(?:先)?登录后|登录后(?:查看|访问)|验证码|切换账号|captcha", re.I)
 _BLOCK_MAX_CHARS = 600
@@ -2468,6 +2470,16 @@ SCROLL_UNLOCK_GUARD_JS = r"""<script data-clone-preview="scroll-unlock">(functio
 # 内容明明在 DOM 里却整块隐藏(Top1000 ibm.com: c4d-table-of-contents 等被隐藏, 评分 29.6)。
 # 页面上存在"带影子根却未定义"的自定义元素时, 删掉各样式表(含影子根内、构造样式表)里的 :not(:defined) 选择器;
 # 组件脚本若之后照常定义, 只少了加载前的防闪烁, 稳态不变。
+# 采集时已定义(data-cv-def)的自定义元素在克隆页未定义: 把 :not(:defined) 改写为 :not(:defined):not([data-cv-def]),
+# 裸 :defined 改写为 :is(:defined,[data-cv-def]) —— 按采集时的定义态匹配; 无标记元素语义不变(采集时也未定义的照旧)。
+# 只改写 selectorText, 不删规则; WeakSet 记已处理规则保证幂等; 文档/影子根/构造样式表都覆盖, load 后再补两轮(异步样式表)。
+_DEFINED_STATE_CORE = r"""function(){var n=0;try{if(!document.querySelector('[data-cv-def]:not(:defined)'))return 0;var NOT=/:not\(\s*:defined\s*\)/gi,BARE=/:defined/gi,done=window.__cloneDefDone||(window.__cloneDefDone=(typeof WeakSet==='function'?new WeakSet():null));var rw=function(t){return t.replace(NOT,'\u0001').replace(BARE,':is(:defined,[data-cv-def])').replace(/\u0001/g,':not(:defined):not([data-cv-def])');};var fix=function(sh){var c=0;try{var rs=sh.cssRules;for(var i=0;i<rs.length;i++){var r=rs[i];if(done&&done.has(r))continue;if(r.selectorText&&r.selectorText.indexOf(':defined')>=0){var t=rw(r.selectorText);if(t!==r.selectorText){r.selectorText=t;c++;}if(done)done.add(r);}else if(r.cssRules&&r.cssRules.length){c+=fix(r);}}}catch(e){}return c;};var out=[document],q=[document];while(q.length){var rt=q.pop(),els=rt.querySelectorAll?rt.querySelectorAll('*'):[];for(var i=0;i<els.length;i++){var sr=els[i].shadowRoot;if(sr){out.push(sr);q.push(sr);}}}for(var k=0;k<out.length;k++){var a=out[k].styleSheets||[],b=out[k].adoptedStyleSheets||[];for(var j=0;j<a.length;j++)n+=fix(a[j]);for(var m=0;m<b.length;m++)n+=fix(b[m]);}window.__cloneDefFixed=(window.__cloneDefFixed||0)+n;}catch(e){}return n;}"""
+DEFINED_STATE_GUARD_JS = ('<script data-clone-preview="defined-guard">(function(){try{if(window.__cloneDefG)return;window.__cloneDefG=1;var run='
+                          + _DEFINED_STATE_CORE + ";if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run);else run();"
+                          "addEventListener('load',function(){run();setTimeout(run,800);setTimeout(run,2500);});}catch(e){}})();</script>")
+# 禁脚本页(保真轨 MHTML 回放)由驱动侧 evaluate 执行同一逻辑
+DEFINED_STATE_FIX_JS = "() => (" + _DEFINED_STATE_CORE + ")()"
+
 UNDEFINED_ELEMENT_GUARD_JS = r"""<script data-clone-preview="undefined-guard">(function(){try{if(window.__cloneUndef)return;window.__cloneUndef=1;var RX=/:not\(\s*:defined\s*\)/i;function fix(sh){var n=0;try{var rs=sh.cssRules;for(var i=rs.length-1;i>=0;i--){var r=rs[i];if(r.selectorText&&RX.test(r.selectorText)){var keep=r.selectorText.split(',').filter(function(x){return !RX.test(x);});if(keep.length){r.selectorText=keep.join(',');}else{sh.deleteRule(i);}n++;}else if(r.cssRules&&r.cssRules.length){n+=fix(r);}}}catch(e){}return n;}function roots(){var out=[document],q=[document];while(q.length){var r=q.pop(),els=r.querySelectorAll?r.querySelectorAll('*'):[];for(var i=0;i<els.length;i++){var sr=els[i].shadowRoot;if(sr){out.push(sr);q.push(sr);}}}return out;}function stale(){var els=document.querySelectorAll(':not(:defined)');for(var i=0;i<els.length;i++){if(els[i].shadowRoot&&els[i].tagName.indexOf('-')>0)return true;}return false;}function run(){try{if(!stale())return;var rs=roots(),n=0;for(var i=0;i<rs.length;i++){var r=rs[i],a=r.styleSheets||[],b=r.adoptedStyleSheets||[];for(var j=0;j<a.length;j++)n+=fix(a[j]);for(var k=0;k<b.length;k++)n+=fix(b[k]);}window.__cloneUndefFixed=(window.__cloneUndefFixed||0)+n;}catch(e){}}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run);else run();addEventListener('load',function(){run();setTimeout(run,800);setTimeout(run,2500);});}catch(e){}})();</script>"""
 
 # 网页字体展示策略放宽(通用): @font-face{font-display:optional|fallback} 下, 字体没在首帧(optional 约 100ms /
