@@ -524,7 +524,7 @@ def split_css_rules(css: str) -> list:
 
 def screen_rules(rules: list, base: float, try_css, gain: float, log=None) -> tuple:
     """活页就地预评挑规则: 整份 → 不升则逐条 → 有正贡献的合起来再评。返回 (选中规则, 预评分, 明细)。"""
-    trail = {"base": base}
+    trail: dict = {"base": base}
     if not rules:
         return [], None, trail
     s_all = try_css("\n".join(rules))
