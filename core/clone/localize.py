@@ -101,6 +101,9 @@ from core.clone.support import (  # noqa: F401  纯搬迁后的再导出, 外部
     SCROLL_UNLOCK_GUARD_JS,
     UNDEFINED_ELEMENT_GUARD_JS,
     DEFINED_STATE_GUARD_JS,
+    SELF_NAV_GUARD_JS,
+    rewrite_js_self_navigation,
+    rewrite_html_self_navigation,
     relax_font_display,
     beacon_like,
     neutralize_deploy_hazards,
@@ -452,6 +455,8 @@ class LocalizeMixin:
             # (指向 CDN/原站即整类漂移); 剥离后恢复"按克隆页自身路径解析"
             # 的统一不变量 —— 与 page_dir 影子落盘机制配套
             localized = _BASE_TAG_RE.sub("", rewrite_js_navigation(html))
+            if getattr(config, "SELF_NAV_GUARD", True):
+                localized = rewrite_html_self_navigation(localized)
             floor = self._band_floor_of(localized)
             if route == "/":
                 self._band_floor = floor
@@ -468,6 +473,8 @@ class LocalizeMixin:
                 localized = self._inject_after_head(localized, ARIA_SHIM_JS)
             localized = self._inject_after_head(localized, REPLAY_DEDUPE_JS)
             localized = self._inject_after_head(localized, SCROLL_UNLOCK_GUARD_JS)
+            if getattr(config, "SELF_NAV_GUARD", True):
+                localized = self._inject_after_head(localized, SELF_NAV_GUARD_JS)
             if getattr(config, "DEFINED_STATE_GUARD", True) and "data-cv-def" in localized:
                 localized = self._inject_after_head(localized, DEFINED_STATE_GUARD_JS)
             if getattr(config, "UNDEFINED_ELEMENT_GUARD", True) and "shadowrootmode" in localized:
@@ -596,6 +603,8 @@ class LocalizeMixin:
                     text = path.read_text(encoding="utf-8", errors="replace")
                     rewritten = rewrite_js_navigation(
                         rewrite_module_imports(apply_url_replacements(text, pairs), url, lookup))
+                    if getattr(config, "SELF_NAV_GUARD", True):
+                        rewritten = rewrite_js_self_navigation(rewritten)
                     if rewritten != text:
                         path.write_text(rewritten, encoding="utf-8")
                 except OSError:

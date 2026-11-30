@@ -688,6 +688,57 @@ def rewrite_js_navigation(text: str) -> str:
     text = _anchored_sub(JS_PARENT_LOC_RE, "window.__cloneLoc('parent').href =", text, "parent.location")
     return text
 
+# 本页自跳转外站(SSO/会话同步: location.href = 'https://sso.x.com/sync?continue=' + location.href): 克隆页一加载就被
+# 脚本带回原站(或评分时被离线守卫拦成空白页, zoom 交互轨 9 分)。改写为经 __cloneSelf 守卫: 无用户手势的跨源
+# 自跳转不执行; 同源跳转与用户点击触发的跳转保持原生行为。守卫未注入的页面里退回原生 location(行为不变)。
+SELF_NAV_GUARD_JS = r"""<script data-clone-preview="self-nav-guard">(function(){try{if(window.__cloneSelf)return;var go=function(v,how){try{var x=new URL(String(v),location.href);if(x.origin!==location.origin&&/^https?:$/.test(x.protocol)){var ua=navigator.userActivation;if(!(ua&&ua.isActive)){window.__cloneSelfBlocked=(window.__cloneSelfBlocked||0)+1;return;}}}catch(e){}if(how==='replace')location.replace(v);else if(how==='assign')location.assign(v);else location.href=v;};window.__cloneSelf={set href(v){go(v,'href');},get href(){return location.href;},replace:function(v){go(v,'replace');},assign:function(v){go(v,'assign');}};}catch(e){}})();</script>"""
+_SELF_LOC_ASSIGN_RE = re.compile(r"(?:\bwindow\.|\bdocument\.|(?<![\w$.]))location(?:\.href)?\s*=(?!=)")
+_SELF_LOC_CALL_RE = re.compile(r"(?:\bwindow\.|\bdocument\.|(?<![\w$.]))location\.(replace|assign)\(")
+_LOCAL_LOCATION_RE = re.compile(
+    r"\b(?:var|let|const)\s+(?:[\w$]+\s*(?:=[^,;]*)?,\s*)*location\b|\bfunction\b[^(){}]{0,60}\([^()]*\blocation\b[^()]*\)"
+    r"|\([^()]*\blocation\b[^()]*\)\s*=>|\blocation\s*=>|\bcatch\s*\(\s*location\b")
+_DECL_TAIL_RE = re.compile(r"(?:\bvar|\blet|\bconst|\bfunction)\s*$")
+
+
+def rewrite_js_self_navigation(text: str) -> str:
+    """本页 location 赋值/replace/assign 改走 __cloneSelf 守卫(见 SELF_NAV_GUARD_JS; 幂等)。"""
+    if not text or "location" not in text:
+        return text
+    if _LOCAL_LOCATION_RE.search(text):
+        return text   # 文件里有名为 location 的局部变量/形参: 赋值未必是导航, 整份不动
+
+    def assign(m):
+        if _DECL_TAIL_RE.search(text, max(0, m.start() - 12), m.start()):
+            return m.group(0)   # 声明/形参里的同名变量(var location = …): 不是导航
+        return "(window.__cloneSelf||location).href="
+
+    def call(m):
+        if _DECL_TAIL_RE.search(text, max(0, m.start() - 12), m.start()):
+            return m.group(0)
+        return f"(window.__cloneSelf||location).{m.group(1)}("
+    text = _SELF_LOC_ASSIGN_RE.sub(assign, text)
+    return _SELF_LOC_CALL_RE.sub(call, text)
+
+
+_INLINE_SCRIPT_RE = re.compile(r"(<script\b(?P<attrs>[^>]*)>)(?P<body>.*?)(</script>)", re.I | re.S)
+
+
+def rewrite_html_self_navigation(html: str) -> str:
+    """HTML 里只改内联脚本体(可执行类型), 不碰可见文本与 JSON/模板脚本。"""
+    if not html or "location" not in html:
+        return html
+
+    def rep(m):
+        attrs = (m.group("attrs") or "").lower()
+        t = re.search(r"\btype\s*=\s*[\"']?([^\"'\s>]+)", attrs)
+        if t and t.group(1) not in ("text/javascript", "module", "application/javascript"):
+            return m.group(0)
+        body = m.group("body")
+        if "location" not in body or "data-clone-preview" in attrs:
+            return m.group(0)
+        return m.group(1) + rewrite_js_self_navigation(body) + m.group(4)
+    return _INLINE_SCRIPT_RE.sub(rep, html)
+
 CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]+)\1\s*\)", re.I)
 # 同时覆盖 @import url(...) 与 @import "..." 两种语法
 CSS_IMPORT_RE = re.compile(
@@ -972,14 +1023,24 @@ _PRIO_EXT = {
 }
 
 
+_HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.I)
 _META_CHARSET_RE = re.compile(
     r"""(<meta\b[^>]*?\bcharset\s*=\s*["']?)([\w.:-]+)""", re.I)
 
 
 def _utf8_charset(html: str) -> str:
     """落盘一律 UTF-8, 页内 charset 声明随之改为 utf-8(含 http-equiv 形式)。
-    DOM 序列化已是 Unicode, 保留原站 GBK 声明会让浏览器按 GBK 解码出乱码。"""
-    return _META_CHARSET_RE.sub(lambda m: m.group(1) + "utf-8", html)
+    DOM 序列化已是 Unicode, 保留原站 GBK 声明会让浏览器按 GBK 解码出乱码。
+
+    原站只靠 HTTP 头声明编码(页内无 charset)、或声明被前置注入的脚本挤出前 1024 字节时, 本地服务/直接打开
+    不带 charset 头, 浏览器按 windows-1252 解码, 中日韩文整页乱码(blizzard zh-tw)。此时在 <head> 起始处补
+    <meta charset="utf-8">。"""
+    html = _META_CHARSET_RE.sub(lambda m: m.group(1) + "utf-8", html)
+    if getattr(config, "CHARSET_META_FIRST", True):
+        m = _HEAD_OPEN_RE.search(html, 0, 4096)
+        if m and not _META_CHARSET_RE.search(html, 0, 1024):
+            html = html[:m.end()] + '<meta charset="utf-8">' + html[m.end():]
+    return html
 
 
 _STATIC_ATTR_RE = re.compile(
