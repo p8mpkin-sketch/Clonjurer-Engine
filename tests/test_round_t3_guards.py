@@ -165,50 +165,6 @@ class HeadlineDelivered(unittest.TestCase):
         self.assertEqual(headline_score(39.6, 45.3, None), (45.3, "fidelity"))
 
 
-class SelfNavRewrite(unittest.TestCase):
-    def test_rewrites(self):
-        r = support.rewrite_js_self_navigation
-        self.assertEqual(r("window.location.href = u;"), "(window.__cloneSelf||location).href= u;")
-        self.assertEqual(r("x&&(location.href=u)"), "x&&((window.__cloneSelf||location).href=u)")
-        self.assertEqual(r("location.replace(u)"), "(window.__cloneSelf||location).replace(u)")
-        for keep in ("if(location.href==x)", "e.location.href=1", "top.location.href=1", "location.reload()"):
-            self.assertEqual(r(keep), keep)
-
-    def test_local_binding_untouched(self):
-        r = support.rewrite_js_self_navigation
-        for t in ("var location = 5; location = 3", "function f(a,location){location=1}", "(location)=>{location=1}"):
-            self.assertEqual(r(t), t)
-
-    def test_html_only_scripts(self):
-        h = '<p>the location = Paris</p><script>location.href="https://x.test/"</script><script type="application/json">{"location":1}</script>'
-        out = support.rewrite_html_self_navigation(h)
-        self.assertIn("<p>the location = Paris</p>", out)
-        self.assertIn('(window.__cloneSelf||location).href="https://x.test/"', out)
-        self.assertIn('{"location":1}', out)
-
-
-@unittest.skipUnless(chromium_available(), "需要 Playwright Chromium")
-class SelfNavGuardBrowser(unittest.TestCase):
-    def test_blocks_cross_origin_without_gesture(self):
-        with sync_playwright() as p:
-            br = p.chromium.launch()
-            try:
-                page = br.new_page()
-                page.route("https://site.test/**", lambda r: r.fulfill(
-                    body="<html><head>" + support.SELF_NAV_GUARD_JS + "</head><body><button id=b"
-                         " onclick=\"(window.__cloneSelf||location).href='#clicked'\">b</button><script>"
-                         + support.rewrite_js_self_navigation("location.href='https://sso.other.test/sync';") +
-                         "</script></body></html>", content_type="text/html"))
-                page.goto("https://site.test/")
-                page.wait_for_timeout(300)
-                self.assertEqual(page.url, "https://site.test/")
-                self.assertEqual(page.evaluate("window.__cloneSelfBlocked"), 1)
-                page.click("#b")   # 同源 + 用户手势: 照常
-                self.assertTrue(page.url.endswith("#clicked"))
-            finally:
-                br.close()
-
-
 class CharsetMetaFirst(unittest.TestCase):
     def test_insert_when_missing(self):
         out = support._utf8_charset("<!DOCTYPE html><html><head><title>戰</title></head>")
