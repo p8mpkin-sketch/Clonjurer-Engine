@@ -148,5 +148,22 @@ class BrowserGuards(unittest.TestCase):
             page.close()
 
 
+
+class HeadlineDelivered(unittest.TestCase):
+    """任务头条分 = 实际交付版的实测分(静态版接管交付时报静态版)。"""
+
+    def test_max_of_tracks(self):
+        from core.cloner_engine import headline_score
+        self.assertEqual(headline_score(60.0, 80.0), (80.0, "fidelity"))
+        self.assertEqual(headline_score(90.0, 80.0), (90.0, "interactive"))
+        self.assertEqual(headline_score(None, 70.0), (70.0, "fidelity"))
+        self.assertEqual(headline_score(70.0, None), (70.0, "interactive"))
+
+    def test_static_delivered(self):
+        from core.cloner_engine import headline_score
+        self.assertEqual(headline_score(39.6, 45.3, 96.4), (96.4, "static"))
+        self.assertEqual(headline_score(39.6, 45.3, None), (45.3, "fidelity"))
+
+
 if __name__ == "__main__":
     unittest.main()
