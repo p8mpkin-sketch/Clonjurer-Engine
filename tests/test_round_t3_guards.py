@@ -165,5 +165,19 @@ class HeadlineDelivered(unittest.TestCase):
         self.assertEqual(headline_score(39.6, 45.3, None), (45.3, "fidelity"))
 
 
+class CharsetMetaFirst(unittest.TestCase):
+    def test_insert_when_missing(self):
+        out = support._utf8_charset("<!DOCTYPE html><html><head><title>戰</title></head>")
+        self.assertTrue(out.startswith('<!DOCTYPE html><html><head><meta charset="utf-8">'))
+
+    def test_insert_when_pushed_out(self):
+        out = support._utf8_charset("<html><head><script>" + "x" * 2000 + '</script><meta charset="utf-8">')
+        self.assertTrue(out.startswith('<html><head><meta charset="utf-8"><script>'))
+
+    def test_keep_when_early(self):
+        out = support._utf8_charset('<html><head><meta charset="gbk"><title>x</title>')
+        self.assertEqual(out.count("charset"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

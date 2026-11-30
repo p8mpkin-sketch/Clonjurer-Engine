@@ -50,6 +50,7 @@ BASELINE_REVEAL_TILE_WAIT_MS = 350
 NARROW_DOC_REUSE = os.environ.get("CLONER_CFG_NARROW_DOC_REUSE", "1") != "0"  # 窄屏页相位复位用该页已到的主文档响应体, 不再回源
 FONTFACE_API_CAPTURE = os.environ.get("CLONER_CFG_FONTFACE_API_CAPTURE", "1") != "0"  # 记录 FontFace API 注册的字体并固化为 @font-face
 SCORE_EXCLUDE_PAD = os.environ.get("CLONER_CFG_SCORE_EXCLUDE_PAD", "1") != "0"  # 评分: 两图都无内容的分段尾部补齐区不计入结构通道(不扣分也不白送分)
+CHARSET_META_FIRST = os.environ.get("CLONER_CFG_CHARSET_META_FIRST", "1") != "0"  # 页内无 charset(或被挤出前 1024 字节)时在 <head> 起始补 <meta charset=utf-8>
 HEADLINE_DELIVERED = os.environ.get("CLONER_CFG_HEADLINE_DELIVERED", "1") != "0"  # 交付静态版时任务分数报静态版实测分(所见即所得)
 HEAD_INVALID_STRIP = os.environ.get("CLONER_CFG_HEAD_INVALID_STRIP", "1") != "0"  # 序列化前移除 head 里的非元数据元素(解析器会把它们挂到 body 顶端渲染)
 DEFINED_STATE_GUARD = os.environ.get("CLONER_CFG_DEFINED_STATE_GUARD", "1") != "0"  # 采集时已定义的自定义元素在克隆页按"已定义"匹配 :defined/:not(:defined)

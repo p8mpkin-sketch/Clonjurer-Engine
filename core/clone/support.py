@@ -688,6 +688,7 @@ def rewrite_js_navigation(text: str) -> str:
     text = _anchored_sub(JS_PARENT_LOC_RE, "window.__cloneLoc('parent').href =", text, "parent.location")
     return text
 
+
 CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]+)\1\s*\)", re.I)
 # 同时覆盖 @import url(...) 与 @import "..." 两种语法
 CSS_IMPORT_RE = re.compile(
@@ -972,14 +973,24 @@ _PRIO_EXT = {
 }
 
 
+_HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.I)
 _META_CHARSET_RE = re.compile(
     r"""(<meta\b[^>]*?\bcharset\s*=\s*["']?)([\w.:-]+)""", re.I)
 
 
 def _utf8_charset(html: str) -> str:
     """落盘一律 UTF-8, 页内 charset 声明随之改为 utf-8(含 http-equiv 形式)。
-    DOM 序列化已是 Unicode, 保留原站 GBK 声明会让浏览器按 GBK 解码出乱码。"""
-    return _META_CHARSET_RE.sub(lambda m: m.group(1) + "utf-8", html)
+    DOM 序列化已是 Unicode, 保留原站 GBK 声明会让浏览器按 GBK 解码出乱码。
+
+    原站只靠 HTTP 头声明编码(页内无 charset)、或声明被前置注入的脚本挤出前 1024 字节时, 本地服务/直接打开
+    不带 charset 头, 浏览器按 windows-1252 解码, 中日韩文整页乱码(blizzard zh-tw)。此时在 <head> 起始处补
+    <meta charset="utf-8">。"""
+    html = _META_CHARSET_RE.sub(lambda m: m.group(1) + "utf-8", html)
+    if getattr(config, "CHARSET_META_FIRST", True):
+        m = _HEAD_OPEN_RE.search(html, 0, 4096)
+        if m and not _META_CHARSET_RE.search(html, 0, 1024):
+            html = html[:m.end()] + '<meta charset="utf-8">' + html[m.end():]
+    return html
 
 
 _STATIC_ATTR_RE = re.compile(
