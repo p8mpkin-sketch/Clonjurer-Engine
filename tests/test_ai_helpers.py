@@ -190,6 +190,162 @@ class VisionRepairLoop(unittest.TestCase):
             self.assertTrue(rep["rounds"][0]["rolled_back"])
             self.assertFalse((ws / "static" / "css" / "ai_patch.css").is_file())
 
+    def test_measure_first_compares_on_same_scale(self):
+        """存档分(另一口径)高于复评口径时: 以同口径复评为基线, 真提升的补丁保留, 不会因"比存档低"被误判。"""
+        from unittest import mock
+        _Seq.queue = [_c('{"css": "div{margin:0}"}')]
+        scores = iter([({"score": 30.0}, [], []), ({"score": 35.0}, [], [])])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(avr.config, "AI_REPAIR_MAX_ROUNDS", 1):
+            ws = self._ws(d)
+            rep = avr.run_vision_repair(ws, self.cfg, {"score": 84.8}, lambda *a: None,
+                                        lambda: next(scores), measure_first=True)
+            self.assertEqual(rep["baseline_measured"], 30.0)
+            self.assertEqual(rep["final_score"], 35.0)
+            self.assertTrue(rep["improved"])
+            self.assertFalse(rep["rounds"][0]["rolled_back"])
+
+    def test_gain_below_noise_rolled_back(self):
+        from unittest import mock
+        _Seq.queue = [_c('{"css": "div{margin:0}"}')]
+        scores = iter([({"score": 60.0}, [], []), ({"score": 60.1}, [], [])])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(avr.config, "AI_REPAIR_MAX_ROUNDS", 1), \
+                mock.patch.object(avr.config, "AI_REPAIR_MIN_GAIN", 0.3, create=True):
+            ws = self._ws(d)
+            rep = avr.run_vision_repair(ws, self.cfg, {"score": 60.0}, lambda *a: None,
+                                        lambda: next(scores), measure_first=True)
+            self.assertTrue(rep["rounds"][0]["rolled_back"])
+            self.assertFalse(rep["improved"])
+            self.assertEqual(rep["final_score"], 60.0)
+
+    def test_measure_first_failure_leaves_page_untouched(self):
+        with tempfile.TemporaryDirectory() as d:
+            ws = self._ws(d)
+            before = (ws / "index.html").read_text(encoding="utf-8")
+            rep = avr.run_vision_repair(ws, self.cfg, {"score": 70.0}, lambda *a: None,
+                                        lambda: (None, [], []), measure_first=True)
+            self.assertEqual(rep["rounds"], [])
+            self.assertIn("error", rep)
+            self.assertEqual((ws / "index.html").read_text(encoding="utf-8"), before)
+
+
+class VisionRepairLive(unittest.TestCase):
+    """活页规划: 候选规则就地预评, 只落盘正贡献规则; 确认渲染不升即回滚。"""
+
+    def _ws(self, d):
+        from PIL import Image
+        ws = Path(d)
+        for n in ("original_preview.png", "cloned_preview.png", "diff_preview.png"):
+            Image.new("RGB", (300, 200), (200, 200, 200)).save(ws / n)
+        (ws / "index.html").write_text("<html><head></head><body><div>x</div></body></html>", encoding="utf-8")
+        return ws
+
+    def _engine(self, ws, scores):
+        class Eng:
+            _ai_probe = None
+
+            def _region_cells(self):
+                return [(0.5, 0.5, (0, 0, 0), 99.0)]
+        eng = Eng()
+        page_scores = iter(scores)
+
+        def render():
+            css = (ws / "static" / "css" / "ai_patch.css")
+            d = {"score": next(page_scores)}
+            probe = eng._ai_probe or {}
+            if probe.get("live"):
+                base = d["score"]
+                probe["live"](d, lambda c: base + (5.0 if "good" in c else 0.0) - (9.0 if "bad" in c else 0.0))
+            return d, [], []
+        return eng, render
+
+    def test_screening_keeps_only_good_rules(self):
+        from unittest import mock
+        patches = iter([{"diagnosis": "x", "css": ".good{margin:0}.bad{display:none}"}, {"css": ""}])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(avr.config, "AI_REPAIR_MAX_ROUNDS", 2), \
+                mock.patch.object(avr, "_chat_vision", lambda *a, **k: next(patches)):
+            ws = self._ws(d)
+            eng, render = self._engine(ws, [60.0, 65.0, 65.0])
+            rep = avr.run_vision_repair(ws, {"model": "m"}, {"score": 80.0}, lambda *a: None, render,
+                                        engine=eng, measure_first=True)
+            self.assertEqual(rep["baseline_measured"], 60.0)
+            self.assertEqual(rep["final_score"], 65.0)
+            self.assertTrue(rep["improved"])
+            css = (ws / "static" / "css" / "ai_patch.css").read_text(encoding="utf-8")
+            self.assertIn(".good", css)
+            self.assertNotIn(".bad", css)
+            self.assertEqual(rep["rounds"][0]["chosen"], 1)
+
+    def test_confirm_render_without_gain_rolls_back(self):
+        from unittest import mock
+        patches = iter([{"css": ".good{margin:0}"}, {"css": ".good{padding:0}"}])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(avr.config, "AI_REPAIR_MAX_ROUNDS", 2), \
+                mock.patch.object(avr, "_chat_vision", lambda *a, **k: next(patches)):
+            ws = self._ws(d)
+            eng, render = self._engine(ws, [60.0, 59.0, 60.0, 60.0])
+            rep = avr.run_vision_repair(ws, {"model": "m"}, {"score": 60.0}, lambda *a: None, render,
+                                        engine=eng, measure_first=True)
+            self.assertFalse(rep["improved"])
+            self.assertEqual(rep["final_score"], 60.0)
+            self.assertTrue(rep["rounds"][0]["rolled_back"])
+            self.assertTrue(rep["rounds"][1]["rolled_back"])
+            self.assertFalse((ws / "static" / "css" / "ai_patch.css").is_file())
+
+    def test_split_css_rules(self):
+        self.assertEqual(avr.split_css_rules("a{x:1} @media (min-width:1px){b{y:2}} c{z:3}"),
+                         ["a{x:1}", "@media (min-width:1px){b{y:2}}", "c{z:3}"])
+
+
+class VisionRepairHints(unittest.TestCase):
+    def test_layout_hints_earliest_leaf_first(self):
+        orig = [["body>div:nth-of-type(1)", 0, 500, 0, 1000, 0],
+                ["body>div:nth-of-type(1)>p:nth-of-type(1)", 100, 50, 0, 1000, 0],
+                ["body>div:nth-of-type(2)", 600, 300, 0, 1000, 0],
+                ["body>div:nth-of-type(3)", 900, 200, 0, 1000, 0]]
+        clone = [["body>div:nth-of-type(1)", 0, 540, 0, 1000, 0],
+                 ["body>div:nth-of-type(1)>p:nth-of-type(1)", 100, 90, 0, 1000, 0],
+                 ["body>div:nth-of-type(2)", 640, 300, 0, 1000, 0]]
+        lines = avr.layout_hints(orig, clone)
+        self.assertTrue(lines[0].startswith("- body>div:nth-of-type(1)>p:nth-of-type(1):"))   # 最深的根因块在前
+        self.assertFalse(any(ln.startswith("- body>div:nth-of-type(1):") for ln in lines))   # 被撑开的祖先不列
+        self.assertTrue(any("body>div:nth-of-type(3)" in ln and "找不到" in ln for ln in lines))
+
+    def test_dom_hints_drop_unsafe_selectors(self):
+        txt = avr.dom_hints_text(None, None, [
+            {"sel": "body>div:nth-of-type(2)", "tag": "div", "rect": [0, 10, 100, 20], "css": {"display": "block"}},
+            {"sel": "div{}<style>", "tag": "div"}, None])
+        self.assertIn("body>div:nth-of-type(2)", txt)
+        self.assertNotIn("<style>", txt)
+
+    def test_focus_band_and_images(self):
+        from PIL import Image
+        self.assertEqual(avr.focus_band([], 5000, 1000), (0, 1000))
+        top, bottom = avr.focus_band([(0.5, 0.8, (0, 0, 0), 9.0)], 5000, 1000)
+        self.assertEqual((top, bottom), (3500, 4500))
+        self.assertEqual(avr.focus_band([(0.5, 0.99, (0, 0, 0), 9.0)], 5000, 1000), (4000, 5000))
+        with tempfile.TemporaryDirectory() as d:
+            for n, h in (("o.png", 6000), ("c.png", 5000), ("d.png", 6000)):
+                Image.new("RGB", (1920, h), (200, 200, 200)).save(Path(d) / n)
+            parts, note = avr.vision_images(Path(d) / "o.png", Path(d) / "c.png", Path(d) / "d.png",
+                                            [(0.5, 0.9, (0, 0, 0), 9.0)])
+            self.assertEqual(len(parts), 5)
+            self.assertIn("纵向", note)
+
+    def test_sanitize_strips_fixed_positioning(self):
+        css = avr.sanitize_css(".a{position:fixed !important;top:0}.b{position:relative}")
+        self.assertNotIn("fixed", css)
+        self.assertIn("position:relative", css)
+
+    def test_headline_never_drops(self):
+        self.assertEqual(avr._headline_after({"fidelity_score": 80.0}, 80.0, 25.0), 80.0)
+        self.assertEqual(avr._headline_after({"fidelity_score": 60.0}, 70.0, 75.0), 75.0)
+        self.assertEqual(avr._headline_after({"preview_track": "static", "fidelity_score": 99.0}, 70.0, 72.0), 72.0)
+        self.assertEqual(avr._headline_after({"fidelity_score": 60.0, "interaction_penalty": 4}, 62.3, 70.3), 66.3)
+
+    def test_generated_task_not_applicable(self):
+        with self.assertRaises(avr.RepairNotApplicable):
+            avr.repair_task({"id": 1, "target_url": "uir:generate:screenshot:x"}, Path("."), {}, {}, None, None,
+                            None, lambda *a: None)
+
 
 if __name__ == "__main__":
     unittest.main()

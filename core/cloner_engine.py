@@ -1019,6 +1019,7 @@ class ClonerEngine(CaptureMixin, DownloadMixin, LocalizeMixin, ScoringMixin):
             detail, score = self._repair_loop(
                 ctx, render_and_score, want_score, results, routes, origin, srcset_map,
                 pages, iframe_pages, frame_records, mock_entries, pages_map)
+            self._save_score_state()   # 手动/批量 AI 修复复评要同口径(新建引擎实例按此恢复)
 
             fp_left = getattr(self, "_fid_page", None)   # 交互轨已够高、保真轨没用上的预加载页
             if fp_left is not None:
@@ -1073,14 +1074,23 @@ class ClonerEngine(CaptureMixin, DownloadMixin, LocalizeMixin, ScoringMixin):
                              f"评分 {score}% 低于门限 {config.AI_REPAIR_TRIGGER_SCORE:.0f}%, "
                              f"启动大模型视觉闭环 (模型: {ai_cfg['model']})")
                     try:
+                        # 复评只量补丁本身(校准已在修复循环里做过); 先同口径复评一次作基线:
+                        # 静态版被采用时主页面已是静态版, detail 却是交互轨分, 直接比会错判
+                        self._calibrations, self._layout_calibrated = 2, True
+                        static_live = isinstance(getattr(self, "_static_score", None), (int, float))
                         ai_report = ai_vision_repair.run_vision_repair(
                             self.ws, ai_cfg, detail, self.log, render_and_score,
                             page_file=self._main_page_file(),
-                            region_cells=self._region_cells())
-                        if ai_report.get("final_score") is not None:
-                            score = ai_report["final_score"]
-                            detail = dict(detail or {})
-                            detail["score"] = score
+                            region_cells=self._region_cells(), engine=self, measure_first=True)
+                        if ai_report.get("improved") and ai_report.get("final_score") is not None:
+                            if static_live:
+                                self._static_score = max(self._static_score, ai_report["final_score"])
+                            else:
+                                # 同口径复评基线可能因渲染噪声低于存档分: 补丁确有净提升时分数只升不降
+                                score = max(ai_report["final_score"], score) if isinstance(score, (int, float)) \
+                                    else ai_report["final_score"]
+                                detail = dict(detail or {})
+                                detail["score"] = score
                         if any(r.get("score_after") is not None and not r.get("rolled_back")
                                for r in ai_report.get("rounds", [])):
                             self._write_final_diff()   # 产物被 AI 补丁改过, 热力图随之更新

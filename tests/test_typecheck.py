@@ -32,7 +32,10 @@ class ManualAiRepairImports(unittest.TestCase):
         src = (ROOT / "app.py").read_text(encoding="utf-8")
         body = src[src.index("def _run_ai_repair_once("):]
         body = body[:body.index("\ndef ", 10)]
-        self.assertIn("from core import ai_vision_repair, cloner_engine", body)
+        self.assertIn("from core import ai_vision_repair", body)
+        # 引擎由 ai_vision_repair.repair_task 惰性导入(三个入口共用)
+        avr = (ROOT / "core" / "ai_vision_repair.py").read_text(encoding="utf-8")
+        self.assertIn("from core import cloner_engine", avr[avr.index("def repair_task("):])
 
 
 if __name__ == "__main__":
